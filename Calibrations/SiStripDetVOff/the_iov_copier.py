@@ -25,7 +25,8 @@ def run_cmd(cmd):
     if result.returncode != 0:
         print(f"Command failed: {cmd}")
         print(result.stderr)
-    return result.stdout
+    # conddb may colour its tables: strip ANSI escape codes so the parsers see plain text
+    return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
 
 def parse_conddb_list(output):
     """Extract (timestamp, hash) pairs from conddb list output."""
@@ -76,7 +77,7 @@ def parse_conddb_list_inrunls(output):
         # Example line:
         # 398515 :   1326 (1711608891966766)  2025-10-27 16:39:52  26b2f052da7fbe7c4884d4ed875e027f9885e799  SiStripDetVOff
         m = re.match(
-            r"\s*(\d+)\s*:\s*(\d+)\s*\((\d+)\)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+([0-9a-f]{40})\s+SiStripDetVOff",
+            r"\s*(\d+)\s*:\s*(\d+)\s*\((\d+)\)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+([0-9a-f]{40})\s+SiStripDetVOff",
             line,
         )
         if m:
@@ -128,26 +129,76 @@ def parse_runs(output):
 
     return runs
 
+def ls_containing(timestamp, start):
+    """LS (1-based) that contains the timestamp: LS1 covers [0, LS_DURATION) after the run start.
+    Rounding (the old behaviour) could put a payload in the LS *before* its timestamp."""
+    dt = (timestamp - start).total_seconds()
+    return max(1, int(dt // LS_DURATION) + 1)
+
 def find_run_and_ls(timestamp, runs):
-    """Find the run and approximate LS corresponding to a timestamp.
-    If the run has no end time, assume it's still open and include any later timestamps.
+    """Find the run and LS corresponding to a timestamp.
+
+    Returns (run, ls, in_run):
+    - inside a run (or after the start of an ongoing run): (run, LS containing the timestamp, True)
+    - between runs: (previous run, its last LS + 1, False), so the payload is valid from the
+      start of the next run. The last LS is computed from the run end time; using the LS of
+      the last IOV instead (old behaviour) placed end-of-run ramp-downs in the middle of the run.
+    - before every run in the list: (None, None, False)
     """
+    previous = None
     for run, start, end in runs:
-        # handle open-ended run (end may be None)
-        if end is None:
-            #print("end is NONE")
-            #print("start: ",start,"- end:",end,"  | timestamp",timestamp)
-            if timestamp >= start:
-                dt = (timestamp - start).total_seconds()
-                ls = int(round(dt / LS_DURATION))
-                return run, max(1, ls)
-        else:
-            #print("start: ",start,"- end:",end,"  | timestamp",timestamp)
-            if start <= timestamp <= end:
-                dt = (timestamp - start).total_seconds()
-                ls = int(round(dt / LS_DURATION))
-                return run, max(1, ls)
-    return None, None
+        if start > timestamp:
+            continue
+        if end is None or timestamp <= end:
+            return run, ls_containing(timestamp, start), True
+        if previous is None or start > previous[1]:
+            previous = (run, start, end)
+    if previous is None:
+        return None, None, False
+    run, start, end = previous
+    return run, ls_containing(end, start) + 1, False
+
+def assign_run_ls(rows, since_to_ts, runs, last_run, last_ls):
+    """
+    Map time-based IOVs (rows of (since, insertion_time), any order) to (run, ls).
+
+    Every IOV is kept: the payloads of an HV ramp come a few seconds apart, so several
+    can fall into the same LS, and the last one is the state that must stay valid.
+    IOVs are processed in time order and an IOV whose (run, ls) is not after the previous
+    one is moved to the next LS. This keeps the order of the source tag and never places an
+    IOV at or before the last IOV already in the destination tag (last_run, last_ls).
+
+    Returns (iov_map, to_delete): iov_map is {(run, ls): (since, insertion_time)} and
+    to_delete lists the sinces that could not be mapped at all.
+    """
+    iov_map = {}
+    to_delete = []
+    for since_iov, insertion_time in sorted(rows):
+        if since_iov not in since_to_ts:
+            print(f"Skipping {since_iov}: not in mapping")
+            to_delete.append(since_iov)
+            continue
+
+        ts = datetime.strptime(since_to_ts[since_iov], "%Y-%m-%d %H:%M:%S")
+        run, ls, in_run = find_run_and_ls(ts, runs)
+        if run is not None and not in_run:
+            print(f"IOV {since_iov} is after the end of run {run}: assigned to LS {ls}")
+        if run is None:
+            if last_run is None:
+                print(f"Skipping {since_iov}: no run found and no previous run to use")
+                to_delete.append(since_iov)
+                continue
+            print(f"No run found for {since_iov}, assigning to last run {last_run} LS {last_ls+1}")
+            run, ls = last_run, last_ls + 1
+        elif last_run is not None and pack(run, ls) <= pack(last_run, last_ls):
+            print(f"IOV {since_iov} maps to Run {run} LS {ls}, not after Run {last_run} LS {last_ls}:"
+                  f" moved to Run {last_run} LS {last_ls+1}")
+            run, ls = last_run, last_ls + 1
+
+        iov_map[(run, ls)] = (since_iov, insertion_time)
+        last_run, last_ls = run, ls
+
+    return iov_map, to_delete
 
 def read_last_uploaded():
     if not os.path.exists(STATE_FILE):
@@ -198,6 +249,12 @@ else:
 iov_main = parse_conddb_list_main(run_cmd(f"conddb --noLimit list {TAG_MAIN}"))
 iov_ref = parse_conddb_list_inrunls(run_cmd(f"conddb --noLimit list {TAG_REF}"))
 
+# Without the last IOV of the destination tag, payloads between runs cannot be placed and
+# would be deleted while the state file moves on: stop (non-zero exit -> mail) instead.
+if not iov_ref:
+    print(f"Could not read the IOVs of {TAG_REF} (conddb failed or output not parsed), exiting.")
+    sys.exit(1)
+
 last_uploaded_index, last_uploaded_hash = read_last_uploaded()
 
 if last_uploaded_index is None:
@@ -224,6 +281,10 @@ runs = parse_runs(runs_output)
 if not new_iovs:
     print("No IOVs found to copy, exiting")
     exit(0)
+
+if not runs:
+    print("Could not read the run list (conddb listRuns failed or output not parsed), exiting.")
+    sys.exit(1)
 
 print("\nCopying all new IOVs at once...")
 
@@ -282,55 +343,16 @@ print("\nReading IOV table...")
 cur.execute("SELECT SINCE, INSERTION_TIME FROM IOV ORDER BY SINCE;")
 rows = cur.fetchall()
 
-iov_map = {}  # (run, ls) -> (since, insertion_time)
-
-to_delete = []
-
 if iov_ref:
     last_run, last_ls, _, _ = iov_ref[-1]
 else:
     last_run = None
     last_ls = None
 
-for since_iov, insertion_time in rows:
-    if since_iov not in since_to_ts:
-        print(f"Skipping {since_iov}: not in mapping")
-        to_delete.append(since_iov)
-        continue
-
-    ts_str = since_to_ts[since_iov]
-    ts = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
-
-    run, ls = find_run_and_ls(ts, runs)
-    if run is None:
-        if last_run is not None:
-            print(f"No run found for {since_iov}, assigning to last run {last_run} LS {last_ls+1}")
-            run = last_run
-            ls = last_ls + 1
-        else:
-            print(f"Skipping {since_iov}: no run found and no previous run to use")
-            to_delete.append(since_iov)
-            continue
-
-    key = (run, ls)
-
-    if key not in iov_map:
-        iov_map[key] = (since_iov, insertion_time)
-    else:
-        # Keep the newest insertion_time
-        existing_since, existing_time = iov_map[key]
-        if insertion_time > existing_time:
-            to_delete.append(existing_since)
-            iov_map[key] = (since_iov, insertion_time)
-        else:
-            to_delete.append(since_iov)
-
-    # Update last valid run/ls
-    last_run = run
-    last_ls = ls
+iov_map, to_delete = assign_run_ls(rows, since_to_ts, runs, last_run, last_ls)
 
 # Delete old duplicates
-print("\nDeleting older duplicate IOVs...")
+print("\nDeleting IOVs that could not be mapped to a run...")
 for since_iov in to_delete:
     print(f"Deleting old IOV {since_iov}")
     cur.execute("DELETE FROM IOV WHERE SINCE=?;", (since_iov,))
@@ -352,7 +374,7 @@ conn.close()
 print("\nAll IOVs converted to Run-LS.")
 
 print(f"\nTotal IOVs before cleanup: {len(rows)}")
-print(f"Total duplicates removed: {len(to_delete)}")
+print(f"Total IOVs removed (unmapped): {len(to_delete)}")
 print(f"Total final IOVs: {len(iov_map)}")
 
 if(len(iov_map)==0):
