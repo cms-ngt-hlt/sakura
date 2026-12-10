@@ -34,12 +34,25 @@ from matplotlib.ticker import MultipleLocator, FuncFormatter
 
 # Per-run configuration, selected with --run. Optional keys (defaults in brackets):
 #   description [""], fill_text ["Run <run>"], lumi_label [None: omitted from CMS label],
-#   prescale_lses [[]], ignore_lses [[]], ls_cut [1]
+#   prescale_lses [[]], ignore_lses [[]], ls_cut [1], low_pu [False: plots go to <outdir>/<year>/lowPU/ if True]
 RUNS = {
-    "398675": dict(year=2025, fill_text="Fill 11230, October 2025",  lumi_label=0.09),   # 87.06 pb^-1
-    "398680": dict(year=2025, fill_text="Fill 11230, October 2025",  lumi_label=0.38),   # 381.26 pb^-1
-    "398681": dict(year=2025, fill_text="Fill 11230, October 2025",  lumi_label=0.08),   # 84.65 pb^-1
-    "398802": dict(year=2025, fill_text="Fill 11237, November 2025", lumi_label=0.43),   # 428.56 pb^-1
+    "398675": dict(year=2025, fill_text="Fill 11230, October 2025",  lumi_label=0.09),  # 87.06 pb^-1
+    "398680": dict(year=2025, fill_text="Fill 11230, October 2025",  lumi_label=0.38),  # 381.26 pb^-1
+    "398681": dict(year=2025, fill_text="Fill 11230, October 2025",  lumi_label=0.08),  # 84.65 pb^-1
+    "398802": dict(year=2025, fill_text="Fill 11237, November 2025", lumi_label=0.43),  # 428.56 pb^-1
+    "398827": dict(year=2025, fill_text="Fill 11238, November 2025", lumi_label=0.61),  # 606.51 pb^-1
+    "402537": dict(year=2026, fill_text="Fill 11568, March 2026",    lumi_label=0.114,  # 114.06 pb^-1
+                   description="very long ~ 2.9k LS low PU run", low_pu=True),
+    "402574": dict(year=2026, fill_text="Fill 11572, April 2026",    lumi_label=0.065,  # 65.09 pb^-1
+                   description="long ~ 1.7k LS low PU run", low_pu=True),
+    "402815": dict(year=2026, fill_text="Fill 11589, April 2026",    lumi_label=0.098,  # 98.35 pb^-1
+                   description="very long ~ 2.5k LS low PU run", low_pu=True),
+    "403012": dict(year=2026, fill_text="Fill 11602, April 2026",    lumi_label=0.026,  # 26.43 pb^-1
+                   description="400 LS low PU run (high PU in LS 4-58)", low_pu=True),
+    "403026": dict(year=2026, fill_text="Fill 11604, April 2026",    lumi_label=0.029,  # 28.58 pb^-1
+                   description="700 LS low PU run (high PU in LS 1-4)", low_pu=True),
+    "403092": dict(year=2026, fill_text="Fill 11616, April 2026",    lumi_label=0.031,  # 30.52 pb^-1
+                   description="600 LS low PU run (high PU in LS 1-30)", low_pu=True),
     "403751": dict(year=2026, fill_text="Fill 11723, May 2026",      lumi_label=0.37,   # 369.23 pb^-1
                    description="stable ~ 800 LS run"),
     "403774": dict(year=2026, fill_text="Fill 11724, May 2026",      lumi_label=0.05,   # 50.63 pb^-1
@@ -51,7 +64,7 @@ RUNS = {
     "403818": dict(year=2026, fill_text="Fill 11726, May 2026",      lumi_label=0.94,   # 941.18 pb^-1
                    description="very long ~ 2k LS run with start of lumi decay"),
     "403866": dict(year=2026, fill_text="Fill 11733, May 2026",      lumi_label=0.09,   # 94.88 pb^-1
-                   description="long low PU run"),
+                   description="long low PU run", low_pu=True),
     "403867": dict(year=2026, fill_text="Fill 11733, May 2026",      lumi_label=0.46,   # 459.86 pb^-1
                    description="high PU run (PS change from low PU column)"),
     "403894": dict(year=2026, fill_text="Fill 11737, May 2026",      lumi_label=0.34,   # 337.48 pb^-1
@@ -79,7 +92,7 @@ def configure_run(run, outdir, hlt_json, ngt_json):
     PRESCALE_LSES = cfg.get("prescale_lses", [])
     IGNORE_LSES   = cfg.get("ignore_lses", [])
     LS_CUT        = cfg.get("ls_cut", 1)
-    OUTDIR        = outdir
+    OUTDIR        = f"{outdir}/{YEAR}/lowPU" if cfg.get("low_pu") else f"{outdir}/{YEAR}"
     os.makedirs(f"{OUTDIR}/{FILL_FIG}", exist_ok=True)
 
 QUANTITY_SUBDIR = {"rate": "rates", "bandwidth": "bandwidths"}
@@ -926,7 +939,7 @@ def parse_args():
     parser.add_argument("-r", "--run", default="403775", choices=sorted(RUNS), metavar="RUN",
                         help="run number to process (see list below)")
     parser.add_argument("-o", "--outdir", default="/eos/user/m/mzarucki/www/2026/NGT/SAKURA/NERD/rates/comparisons",
-                        help="base output directory")
+                        help="base output directory (plots go to <outdir>/<year>/[lowPU/]run<run>/)")
     parser.add_argument("--hlt-json", default="data/run_{run}.json",
                         help="HLT (OMS) JSON path; '{run}' is replaced by the run number")
     parser.add_argument("--ngt-json", default="data/streamRates_F3Mon_ngtdemonstrator_{run}_F3MonToOMS.json",
