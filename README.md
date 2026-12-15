@@ -36,6 +36,10 @@ Repository for Task 3.4 of the CMS-NGT-HLT project (**S**peedy **A**lignment & *
 
 - **Zarucki, M.** (2026) *Demonstrating Real-Time Reconstruction and Calibration in the High-Level Trigger for the Next Generation Triggers Project in the CMS Experiment*. 43rd International Conference on High Energy Physics (ICHEP 2026), CERN, 1 Aug 2026. [DOI](https://doi.org/10.17181/st9g0-js365).  
 
+- **Prendi, J.** (2026) *Conceptual Design and Operation of the Calibration Loop for the Next Generation Triggers in the CMS Experiment*. Posters@LHCC: Students' Poster Session at the 2026 November LHCC meeting, CERN, 18 Nov 2026.
+
+- **Zarucki, M.** (2026) *Task 3.4: Rethinking Real-Time Calibrations for HLT at CMS*. Next Generation Triggers 3rd Technical Workshop, CERN, 23 November 2026. 
+
 ## Conceptual Design for Phase 2
 
 NGT Scouting concept for Phase 2, underlining all the NGT-HLT ($R^3$) tasks:
